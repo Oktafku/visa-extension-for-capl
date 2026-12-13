@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test the core
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+      - name: Test the core under ThreadSanitizer
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28  # ThreadSanitizer fails with the runner's default ASLR setting
+          cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS=-fsanitize=thread -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread
+          cmake --build build-tsan -j
+          ctest --test-dir build-tsan --output-on-failure
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the simulator
+        run: |
+          pip install pytest pyserial
+          pytest -q sim
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, Win32]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -A ${{ matrix.arch }}
+          cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Check that the DLL needs no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents build\Release\VisaExtension.dll | Out-String
+          Write-Output $deps
+          if ($deps -match "(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt") { throw "VisaExtension.dll depends on the Visual C++ runtime" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisaExtension-${{ matrix.arch }}
+          path: build/Release/VisaExtension.dll
