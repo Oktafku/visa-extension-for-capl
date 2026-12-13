@@ -142,11 +142,12 @@ installed, -8 no free session, -9 bad argument, -10 closed.
 ### 5.7 CAPL side
 
 - `capl/VisaExtension.cin`: links the DLL, defines the error constants and wrappers that pass `elcount()`.
-- `capl/VisaTestHelpers.cin`: `visaQueryWait()` for test modules. It waits with `testWaitForTimeout()`,
+- `capl/VisaTestHelpers.cin`: `visaQueryWait()` for test modules. It waits with `TestWaitForTimeout()`,
   which lets the rest of the simulation run.
 - `capl/ChamberNode.can`: defines the `Chamber` system variables at measurement start
-  (`TempActual`, `TempSetpoint`, `Running`, `Status`, `ReadingAge`, `Error`), watches the readings, and
-  sends a new setpoint when `Chamber::TempSetpoint` changes. Uses only the string-based system variable
+  (`TempActual`, `TempSetpoint`, `RunRequest`, `Running`, `ReadingAgeMs`, `Status`, `Error`), watches
+  the readings, sends a new setpoint when `Chamber::TempSetpoint` changes, and sends start or stop when
+  `Chamber::RunRequest` is set to 1 or 0. Uses only the string-based system variable
   functions, so no `.vsysvar` file is needed.
 - `capl/ChamberTest.can`: test module example. Sets 85 °C, waits until the reading is within ±1 °C or a
   timeout passes, then marks where the ECU checks go. Test modules exist only in CANoe; the chamber node

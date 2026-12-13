@@ -1,0 +1,57 @@
+/*@!Encoding:1252*/
+// Example CAPL test module (CANoe; CANalyzer has no test modules). It drives the chamber only
+// through the Chamber system variables, so ChamberNode.can must run in the same configuration.
+// Status: untested in CANoe so far.
+
+variables
+{
+  double gTarget = 85.0;              // degC
+  double gTolerance = 1.0;            // degC
+  dword gSettleTimeoutMs = 1800000;   // 30 min
+  long gMaxReadingAgeMs = 5000;       // older readings do not count
+}
+
+testcase TC_ChamberReachesSetpoint()
+{
+  double actual;
+  double diff;
+  double age;
+  dword waited;
+  long reached;
+
+  TestCaseTitle("TC_ChamberReachesSetpoint", "Chamber reaches the setpoint");
+  TestStep("1", "Set the chamber to %.1f degC and start it", gTarget);
+  sysSetVariableFloat("Chamber", "TempSetpoint", gTarget);
+  sysSetVariableFloat("Chamber", "RunRequest", 1);
+
+  reached = 0;
+  waited = 0;
+  while (waited < gSettleTimeoutMs && reached == 0)
+  {
+    TestWaitForTimeout(1000);
+    waited = waited + 1000;
+    actual = sysGetVariableFloat("Chamber", "TempActual");
+    age = sysGetVariableFloat("Chamber", "ReadingAgeMs");
+    diff = actual - gTarget;
+    if (diff < 0)
+      diff = -diff;
+    if (age >= 0 && age <= gMaxReadingAgeMs && diff <= gTolerance)
+      reached = 1;
+  }
+
+  if (reached == 0)
+  {
+    TestStepFail("2", "No fresh reading within %.1f degC of %.1f degC after %d s (last %.2f degC, %.0f ms old)",
+                 gTolerance, gTarget, waited / 1000, actual, age);
+    return;
+  }
+  TestStepPass("2", "Reading %.2f degC is within %.1f degC of %.1f degC after %d s",
+               actual, gTolerance, gTarget, waited / 1000);
+
+  // The ECU checks for this temperature go here, for example diagnostic requests or signal checks.
+}
+
+void MainTest()
+{
+  TC_ChamberReachesSetpoint();
+}

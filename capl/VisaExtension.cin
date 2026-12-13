@@ -1,0 +1,49 @@
+/*@!Encoding:1252*/
+// VisaExtension.dll for CAPL: links the DLL, defines the return codes and adds wrappers that pass
+// the buffer size for you. Status: untested in CANoe and CANalyzer so far.
+//
+// Place the DLLs in bin\x64 and bin\Win32 next to this capl folder, or change the paths below.
+// The 64-bit DLL is used when the measurement runs in a 64-bit kernel.
+includes
+{
+#if X64
+  #pragma library("..\bin\x64\VisaExtension.dll")
+#else
+  #pragma library("..\bin\Win32\VisaExtension.dll")
+#endif
+}
+
+variables
+{
+  // Return codes of the DLL functions (docs/design.md, section 5.6)
+  const long VISA_PENDING         = 0;
+  const long VISA_DONE            = 1;
+  const long VISA_ERR_BAD_HANDLE  = -1;
+  const long VISA_ERR_NOT_READY   = -2;
+  const long VISA_ERR_QUEUE_FULL  = -3;
+  const long VISA_ERR_UNKNOWN_JOB = -4;
+  const long VISA_ERR_TIMEOUT     = -5;
+  const long VISA_ERR_VISA        = -6;   // details in visaErrorText()
+  const long VISA_ERR_NO_VISA     = -7;   // no VISA library installed on this PC
+  const long VISA_ERR_NO_SESSION  = -8;
+  const long VISA_ERR_BAD_ARG     = -9;
+  const long VISA_ERR_CLOSED      = -10;
+}
+
+// visaResult() with the size of reply filled in.
+long visaResultText(long h, long jobId, char reply[])
+{
+  return visaResult(h, jobId, reply, elcount(reply));
+}
+
+// visaWatchRead() with the size of reply filled in.
+long visaWatchText(long h, long watchId, char reply[])
+{
+  return visaWatchRead(h, watchId, reply, elcount(reply));
+}
+
+// visaLastError() with the size of text filled in. Use h = 0 for errors from visaOpen().
+long visaErrorText(long h, char text[])
+{
+  return visaLastError(h, text, elcount(text));
+}

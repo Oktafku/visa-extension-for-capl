@@ -1,0 +1,30 @@
+/*@!Encoding:1252*/
+// Helpers for CAPL test modules (CANoe). Status: untested in CANoe so far.
+includes
+{
+  #include "VisaExtension.cin"
+}
+
+// Sends a query and waits for the reply. The wait uses TestWaitForTimeout(), so the rest of the
+// simulation keeps running. Returns VISA_DONE with the reply copied, VISA_ERR_TIMEOUT if no reply
+// arrived within timeoutMs, or another error code.
+long visaQueryWait(long h, char command[], char reply[], dword timeoutMs)
+{
+  long job;
+  long status;
+  dword waited;
+
+  job = visaQuery(h, command);
+  if (job < 0)
+    return job;
+  waited = 0;
+  while (waited < timeoutMs)
+  {
+    status = visaResultText(h, job, reply);
+    if (status != VISA_PENDING)
+      return status;
+    TestWaitForTimeout(10);
+    waited = waited + 10;
+  }
+  return VISA_ERR_TIMEOUT;
+}
