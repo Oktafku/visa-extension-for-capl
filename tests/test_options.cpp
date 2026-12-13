@@ -167,7 +167,10 @@ TEST(field_null_safe) {
 
 TEST(field_parse_ignores_locale) {
     // A decimal-comma locale must not change how replies are parsed.
-    std::setlocale(LC_ALL, "de_DE.UTF-8");
+    // Linux and Windows spell the locale differently; the CI images may have only one of them.
+    const char* names[] = {"de_DE.UTF-8", "de_DE", "German_Germany.1252", "de-DE"};
+    for (const char* name : names)
+        if (std::setlocale(LC_ALL, name) != nullptr) break;
     double v = 0;
     CHECK(parseField("1.5", 0, &v));
     CHECK(v == 1.5);
