@@ -16,14 +16,18 @@ endif()
 add_library(vxcore STATIC
   src/core/options.cpp
   src/core/fields.cpp
+  src/core/visa_loader.cpp
 )
 target_include_directories(vxcore PUBLIC src)
 set_target_properties(vxcore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+find_package(Threads REQUIRED)
+target_link_libraries(vxcore PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 enable_testing()
 add_executable(vxtests
   tests/test_main.cpp
   tests/test_options.cpp
+  tests/test_loader.cpp
 )
 target_link_libraries(vxtests PRIVATE vxcore)
 add_test(NAME vxtests COMMAND vxtests)
