@@ -30,7 +30,16 @@ add_executable(vxtests
   tests/test_options.cpp
   tests/test_loader.cpp
   tests/test_engine.cpp
+  tests/test_capl.cpp
   tests/fake_visa.cpp
+  src/capl/capl_dll.cpp
 )
 target_link_libraries(vxtests PRIVATE vxcore)
 add_test(NAME vxtests COMMAND vxtests)
+
+if(WIN32)
+  # The DLL that CANoe and CANalyzer load (see capl/VisaExtension.cin).
+  add_library(VisaExtension SHARED src/capl/capl_dll.cpp)
+  target_link_libraries(VisaExtension PRIVATE vxcore)
+  set_target_properties(VisaExtension PROPERTIES PREFIX "")
+endif()
