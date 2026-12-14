@@ -9,7 +9,9 @@
 //   TempSetpoint  write a new value here to send it to the chamber
 //   RunRequest    write 1 to start, 0 to stop; the node sends it and sets -1 again
 //   Running       1 while the chamber reports that it runs
-//   ReadingAgeMs  age of the latest temperature reading in ms (-1 before the first one)
+//   ReadingAgeMs  age of the latest temperature reading in ms; stays -1 until the node is connected,
+//                 has read the chamber's own setpoint and has a first reading, so wait for it to be
+//                 0 or more before writing TempSetpoint
 //   Status        latest status reply, as text
 //   Error         latest error text ("" while readings arrive)
 //
@@ -40,6 +42,8 @@ variables
   long gSetpointJob;       // first TEMP:SET? read, so the start of a measurement keeps the chamber's setpoint
   long gSetpointKnown;
   double gSentSetpoint;
+  long gTempSeq;           // number of the latest temperature reading that parsed as a number
+  double gTempAtNs;        // when that reading arrived, in measurement time (ns)
   long gErrorShown;
   msTimer tCycle;
 }
@@ -63,6 +67,7 @@ on start
   gWatchStatus = 0;
   gSetpointJob = 0;
   gSetpointKnown = 0;
+  gTempSeq = 0;
   gErrorShown = 0;
   gHandle = visaOpen(gResource, gOptions);
   if (gHandle < 0)
@@ -87,8 +92,8 @@ on timer tCycle
   {
     if (gWatchTemp == 0)
       startWatches();
-    copyReadings();
     sendSetpoint();
+    copyReadings();
     sendRunRequest();
   }
   setTimer(tCycle, gCycleMs);
@@ -101,10 +106,12 @@ on stopMeasurement
 
 void startWatches()
 {
+  // Queued before the watches: the DLL runs queued jobs first, so the setpoint is known before the
+  // first reading.
+  gSetpointJob = visaQuery(gHandle, gCmdSetpoint);
   gWatchTemp = visaWatch(gHandle, gCmdTemp, gPollMs);
   gWatchRunning = visaWatch(gHandle, gCmdRunning, gPollMs);
   gWatchStatus = visaWatch(gHandle, gCmdStatus, gPollMs);
-  gSetpointJob = visaQuery(gHandle, gCmdSetpoint);
   if (gWatchTemp < 0 || gWatchRunning < 0 || gWatchStatus < 0 || gSetpointJob < 0)
     showError(gHandle);
 }
@@ -114,11 +121,12 @@ void copyReadings()
   char reply[256];
   double value;
   long seq;
-  long age;
 
   seq = visaWatchText(gHandle, gWatchTemp, reply);
-  if (seq > 0 && visaField(reply, 0, value) == 1)
+  if (seq > 0 && seq != gTempSeq && visaField(reply, 0, value) == 1)
   {
+    gTempSeq = seq;
+    gTempAtNs = TimeNowNS() - visaWatchAge(gHandle, gWatchTemp) * 1000000.0;
     sysSetVariableFloat("Chamber", "TempActual", value);
     if (gErrorShown)
     {
@@ -130,9 +138,9 @@ void copyReadings()
   {
     showError(gHandle);   // shown once until readings arrive again
   }
-  age = visaWatchAge(gHandle, gWatchTemp);
-  if (age >= 0)
-    sysSetVariableFloat("Chamber", "ReadingAgeMs", age);
+  // Age of the latest temperature that parsed, so a stuck or garbled reading shows up as old.
+  if (gTempSeq > 0 && gSetpointKnown == 1)
+    sysSetVariableFloat("Chamber", "ReadingAgeMs", (TimeNowNS() - gTempAtNs) / 1000000.0);
 
   seq = visaWatchText(gHandle, gWatchRunning, reply);
   if (seq > 0 && visaField(reply, 0, value) == 1)

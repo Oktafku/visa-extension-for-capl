@@ -1,5 +1,6 @@
 /*@!Encoding:1252*/
 // Helpers for CAPL test modules (CANoe). Status: untested in CANoe so far.
+// This file includes VisaExtension.cin, so include this one instead of it, not both.
 includes
 {
   #include "VisaExtension.cin"
