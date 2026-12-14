@@ -7,12 +7,12 @@
 
 Test benches often have lab equipment next to the ECU: a temperature chamber, a power supply, a
 multimeter. The test script in CANoe or CANalyzer drives the ECU through a Vector network interface,
-but the instrument is usually driven from somewhere else (LabVIEW, a Python script, the chamber's own
+but the instrument is often driven from somewhere else (LabVIEW, a Python script, the chamber's own
 panel). Then the two halves of the test are not in one timeline, and the instrument's readings are not
 in the same log as the bus traffic.
 
 This project lets a CAPL script talk to any instrument that VISA can reach (serial, USB, GPIB, LAN) and
-pull its readings into the measurement. The first use case is a temperature chamber on a USB-RS232
+pull its readings into the measurement. The first example is a temperature chamber on a USB-RS232
 adapter, on the same PC as the Vector interface.
 
 ## 2. Goals, non-goals, anti-goals
@@ -62,7 +62,7 @@ From the VISA specification as implemented by NI-VISA, Keysight IO Libraries and
 |---|---|---|---|
 | **A. C/C++ DLL: shared core, thin adapter per tool** | CANoe and CANalyzer (CAPL), CANape later, any CANoe version with CAPL DLLs | Native code inside the tool's process: must be defensive, needs 32/64-bit builds | **Chosen** |
 | B. Separate bridge process (Python + PyVISA) talking to CANoe over FDX or COM | CANoe; CANalyzer and CANape unclear | Crash-isolated, but one more process to start and configure on every bench, plus latency | Rejected for the PoC |
-| C. CANoe Python application model importing PyVISA | CANoe with Python support only | Little code, but Vector warns that Python modules that load DLLs can crash the RT kernel on repeated runs; not in CANalyzer or CANape | Rejected |
+| C. CANoe Python application model importing PyVISA | CANoe with Python support only | Little code, but the CANoe help warns that Python modules that load DLLs can crash the RT kernel on repeated runs; not in CANalyzer or CANape | Rejected |
 | D. Plain CAPL with the built-in RS232 functions | CANoe, serial instruments only | No extra code, but no USB, GPIB or LAN instruments and no VISA aliases | Mentioned in the README as the no-install option for serial-only setups |
 
 ## 5. Design
@@ -97,8 +97,9 @@ installed, the open fails with a clear error and CANoe keeps running.
 
 ### 5.4 Closing
 
-- `visaClose(h)` returns at once. The worker finishes its current I/O, closes the VISA session and frees
-  the slot.
+- `visaClose(h)` returns at once. The worker finishes its current I/O, sends the writes that are still
+  queued (for example a final stop command), skips queued queries and reads, closes the VISA session and
+  frees the slot.
 - `visaCloseAll(waitMs)` closes everything and waits up to `waitMs` for the workers to finish. Call it in
   `on stopMeasurement`.
 
@@ -111,7 +112,13 @@ installed, the open fails with a clear error and CANoe keeps running.
 - Serial settings are applied only to serial (ASRL) resources.
 - The DLL appends the write terminator itself and turns off VISA's own end-of-write handling, so VISA
   vendors behave the same.
-- Reads stop at the read terminator; trailing CR and LF are stripped from the reply.
+- Reads stop at the read terminator; trailing CR and LF are stripped from the reply. With
+  `readterm=none` a reply ends at the timeout.
+- On serial ports and raw TCP sockets (`::SOCKET`) the worker drops input that is already waiting before
+  each command. After a timeout, or a reply too long for the buffer, it first waits until the line has
+  been quiet for up to 1 s (or the timeout, if shorter). So a late answer is never reported as the answer
+  to the next command. Other interfaces (GPIB, USB, VXI-11) are not drained, because a read without a
+  query can make an instrument log an error there.
 
 ### 5.6 CAPL functions
 
@@ -193,7 +200,7 @@ This is a made-up command set for testing. Real chambers use their own; the READ
 |---|---|
 | A fault in the DLL stops the CANoe RT kernel | No exceptions across the DLL boundary, bounds checks on every buffer, fixed tables, the RT thread never does I/O |
 | VISA vendors differ in serial end-of-line handling | DLL appends terminators itself and sets the END attributes explicitly |
-| Testers run an older or 32-bit CANoe | Both builds; only CAPL features older than CANoe 12 in the examples |
+| Testers run an older or 32-bit CANoe | Both builds; the examples aim to use only long-standing CAPL features (not yet checked in an older CANoe) |
 | The export table layout differs between CANoe versions | Layout follows the documented table (`CAPL_DLL_INFO4`); the smoke test is the first thing a tester runs |
 | Company PCs block unsigned DLLs downloaded from CI | README explains building from source with Visual Studio; signing stays out of the PoC |
 | Chamber protocols with framing the text API can't express (binary, checksums) | `0xNN` terminators and `visaRead` cover STX/ETX and multi-line ASCII; binary waits for a tester who needs it |

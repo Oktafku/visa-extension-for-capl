@@ -17,8 +17,8 @@ This project is not affiliated with Vector Informatik or NI. See [Trademarks](#t
 
 - `VisaExtension.dll` (64-bit and 32-bit): CAPL functions to open a VISA resource, send commands and
   read replies. No call waits for the instrument: each session has its own worker thread, CAPL queues a
-  job and picks up the result later, or reads the latest value of a watch (a query the DLL repeats at a
-  fixed period).
+  job and picks up the result later, or reads the latest value of a watch (a query the DLL repeats in
+  the background, for example once a second).
 - `capl/VisaExtension.cin`: include file that links the DLL and defines the return codes.
 - `capl/SmokeTest.can`: prints the DLL version and an instrument's `*IDN?` reply.
 - `capl/ChamberNode.can`: mirrors a chamber in system variables (`Chamber::TempActual`,
@@ -29,11 +29,12 @@ This project is not affiliated with Vector Informatik or NI. See [Trademarks](#t
 - `sim/chamber_sim.py`: a chamber simulator, so everything can be tried without hardware.
 
 The DLL loads the VISA library that is installed on the PC at run time (`visa64.dll` or `visa32.dll`),
-so it works with any VISA vendor and contains nothing from Vector or NI.
+so it is not tied to one VISA vendor and includes no Vector or NI files. So far it has only been tested
+against a simulated VISA library.
 
 If your instrument is on a serial port and you use CANoe, CAPL's own RS232 functions may be all you
 need. This DLL is for the cases where you want VISA: one API and the same resource names for serial,
-LAN and other interfaces, plus calls that never block.
+LAN and other interfaces, plus calls that never wait for the instrument.
 
 ## Quick start
 
@@ -62,6 +63,7 @@ variables
 {
   long gHandle;
   long gWatch;
+  long gLastReading;
   msTimer tCycle;
 }
 
@@ -70,6 +72,7 @@ on start
   // A serial chamber on COM3 would be visaOpen("ASRL3::INSTR", "baud=9600;term=CRLF")
   gHandle = visaOpen("TCPIP0::127.0.0.1::5025::SOCKET", "");
   gWatch = 0;
+  gLastReading = 0;
   setTimer(tCycle, 250);
 }
 
@@ -77,11 +80,19 @@ on timer tCycle
 {
   char reply[256];
   double temp;
+  long reading;
 
   if (gWatch == 0 && visaState(gHandle) == 1)
     gWatch = visaWatch(gHandle, "TEMP?", 1000);   // the DLL asks once a second
-  if (gWatch > 0 && visaWatchText(gHandle, gWatch, reply) > 0 && visaField(reply, 0, temp) == 1)
-    write("Chamber %.2f degC (%d ms old)", temp, visaWatchAge(gHandle, gWatch));
+  if (gWatch > 0)
+  {
+    reading = visaWatchText(gHandle, gWatch, reply);
+    if (reading > 0 && reading != gLastReading && visaField(reply, 0, temp) == 1)
+    {
+      gLastReading = reading;
+      write("Chamber %.2f degC", temp);
+    }
+  }
   setTimer(tCycle, 250);
 }
 
@@ -109,7 +120,7 @@ the include file has wrappers that pass it for you (`visaResultText`, `visaWatch
 | `long visaWatchRead(long h, long watchId, char reply[], long size)` | reading number (1, 2, ...), 0 before the first reading, or the error of the last attempt |
 | `long visaWatchAge(long h, long watchId)` | ms since the latest good reading, or error |
 | `long visaLastError(long h, char text[], long size)` | last error code, text copied; `h = 0` for errors from `visaOpen` |
-| `long visaClose(long h)` | 0; returns at once, the worker closes the session |
+| `long visaClose(long h)` | 0; returns at once, the worker sends queued writes and closes the session |
 | `long visaCloseAll(long waitMs)` | number of sessions it closed; waits up to `waitMs` for the workers |
 | `long visaField(char text[], long index, float& value)` | 1 if field `index` (from 0) is a number, else 0 |
 | `long visaVersion()` | DLL version number |
@@ -134,7 +145,7 @@ not case sensitive.
 | `stopbits` | `1`, `1.5`, `2` | `1` |
 | `flow` | `none`, `xonxoff`, `rtscts` | `none` |
 | `term` | `CR`, `LF`, `CRLF`, `none` or one byte as `0xNN`; appended to every write | `LF` |
-| `readterm` | `CR`, `LF`, `none` or `0xNN`; a read ends at this byte | last byte of `term` |
+| `readterm` | `CR`, `LF`, `none` or `0xNN`; a read ends at this byte (with `none`, at the timeout) | last byte of `term` |
 | `timeout` | ms per read or write | 2000 |
 
 The serial settings apply only to serial (`ASRL`) resources. Trailing CR and LF are removed from
@@ -145,8 +156,15 @@ replies.
 - One worker thread per session does all VISA calls. CAPL calls only queue jobs or copy finished
   results, so the measurement never waits on serial I/O.
 - Fixed tables: 8 sessions, 32 queued jobs and 32 remembered results per session, 16 watches per
-  session, replies up to 1023 characters. CAPL calls do not allocate memory (opening a session starts
-  its thread).
+  session, replies up to 1023 characters. Apart from the first call, which creates the session table,
+  and `visaOpen`, which starts a thread, CAPL calls do not allocate memory.
+- On serial ports and raw TCP sockets the worker drops input that is already waiting before each
+  command. After a timeout it first waits until the line has been quiet for up to 1 s. So a late answer
+  is never reported as the answer to the next command. Send commands that the instrument answers (some
+  chambers reply `OK` to a new setpoint) with `visaQuery`, not `visaWrite`. For multi-line replies,
+  queue the `visaRead` calls right after their `visaQuery`.
+- `visaClose` and `visaCloseAll` still send writes that were queued before the close, for example a
+  final stop command. Queued queries are skipped.
 - The DLL never calls into CAPL from its threads. CAPL polls, for example from a timer.
 - Watch readings are timed when the DLL receives them. `visaWatchAge` gives their age, so CAPL can
   compute when a reading was taken.
@@ -182,7 +200,11 @@ caller sees a timeout.
   GPIB or USB instruments may work as well; that is untested.
 - Handles are slot numbers. After `visaClose`, a new `visaOpen` can get the same number, so drop old
   handles.
-- CANape is not supported. It uses a different DLL interface; an adapter is planned.
+- Watches run until the session closes; there is no call to remove one.
+- Late answers are only handled on serial ports and raw TCP sockets, not on GPIB or USB instruments.
+- CANape is not supported. It uses a different DLL interface.
+- This DLL is not a safety function. Keep the chamber controller's own temperature limits and
+  interlocks active.
 
 ## Building
 
@@ -191,14 +213,15 @@ Windows, with Visual Studio 2019 or newer and CMake 3.16 or newer:
 ```
 cmake -S . -B build -A x64
 cmake --build build --config Release
-ctest --test-dir build -C Release
+cd build
+ctest -C Release
 ```
 
 Use `-A Win32` for the 32-bit DLL. The DLL links the C++ runtime statically, so the bench PC needs no
 Visual C++ redistributable.
 
-The core and its tests also build on Linux (`cmake -S . -B build && cmake --build build && ctest
---test-dir build`). Simulator tests: `pip install pytest pyserial` and then `pytest sim`.
+The core and its tests also build on Linux (`cmake -S . -B build && cmake --build build && cd build &&
+ctest`). Simulator tests: `pip install pytest pyserial` and then `pytest sim`.
 
 ## Help test it
 
