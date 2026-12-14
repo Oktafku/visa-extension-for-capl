@@ -68,8 +68,8 @@ needed for the first run. Building from source is only needed if you want to cha
    or clone the repository. You need the `capl` and `sim` folders.
 
 2. **Download the prebuilt DLLs.** Open the repository's **Actions** tab, pick the latest successful
-   **CI** run and download the artifacts `VisaExtension-x64` and `VisaExtension-Win32` (you need to be
-   logged in to GitHub). If the project has a release, you can take the DLLs from the release instead.
+   **CI** run on `main` and download the artifacts `VisaExtension-x64` and `VisaExtension-Win32`
+   (you need to be logged in to GitHub). If the project has a release, you can take the DLLs from the release instead.
    The DLLs are not signed. If your company PC only allows signed DLLs, build them yourself.
 
 3. **Put the DLLs where the CAPL files expect them.** Unpack them into `bin\x64\` and `bin\Win32\`
@@ -132,6 +132,17 @@ needed for the first run. Building from source is only needed if you want to cha
    ```
    python sim\chamber_sim.py --ramp 60
    ```
+
+### Setting up with an AI assistant
+
+If you use GitHub Copilot in VS Code, clone the repository, open the folder, switch Copilot Chat to
+agent mode and type `/setup-bench`. This asks the assistant to follow [AGENTS.md](AGENTS.md): check the
+PC, fetch the DLLs, start the simulator and walk you through the smoke test one step at a time. Other
+assistants that read `AGENTS.md` can be asked "Help me set up this repository on my bench".
+
+AGENTS.md asks assistants not to send anything to a real instrument without your go-ahead, but an
+assistant can misread or ignore it. Read each command before you let it run. You still start the
+measurement yourself, and you stay responsible for what runs on your bench.
 
 ### Moving to a real chamber or instrument
 
