@@ -32,6 +32,7 @@ ViSession lastSession = 0;
 ViSession nextSession = 100;
 int commandCount = 0;
 int open = 0;
+bool holding = false;
 
 uint64_t attrOf(ViSession vi, ViAttr a, uint64_t dflt) {
     auto s = attrs.find(vi);
@@ -46,7 +47,8 @@ ViStatus VI_CALL fOpenDefaultRM(ViSession* rm) {
 }
 
 ViStatus VI_CALL fOpen(ViSession, const char* resource, ViUInt32, ViUInt32, ViSession* vi) {
-    std::lock_guard<std::mutex> lock(m);
+    std::unique_lock<std::mutex> lock(m);
+    cv.wait(lock, [] { return !holding; });
     if (inst.failOpen) return static_cast<ViStatus>(0xBFFF0011);
     *vi = nextSession++;
     lastSession = *vi;
@@ -101,7 +103,10 @@ ViStatus VI_CALL fRead(ViSession vi, unsigned char* buf, ViUInt32 count, ViUInt3
     const bool termEnabled = attrOf(vi, VI_ATTR_TERMCHAR_EN, 0) != 0;
     const char term = static_cast<char>(attrOf(vi, VI_ATTR_TERMCHAR, '\n'));
     if (termEnabled && n > 0 && static_cast<char>(buf[n - 1]) == term) return VI_SUCCESS_TERM_CHAR;
-    return moreInThisReply ? VI_SUCCESS_MAX_CNT : VI_SUCCESS;  // VI_SUCCESS: END of message
+    if (moreInThisReply) return VI_SUCCESS_MAX_CNT;
+    if (inst.endIndicator) return VI_SUCCESS;  // END of message
+    cv.wait_until(lock, deadline, [] { return false; });
+    return VI_ERROR_TMO;  // no END on this line: the read runs into the timeout with the bytes it has
 }
 
 ViStatus VI_CALL fSetAttribute(ViObject obj, ViAttr a, ViAttrState v) {
@@ -141,11 +146,23 @@ void reset(const Instrument& instrument) {
     lastSession = 0;
     commandCount = 0;
     open = 0;
+    holding = false;
 }
 
 void push(const std::string& unsolicited) {
     std::lock_guard<std::mutex> lock(m);
     pending[lastSession].push_back({unsolicited + inst.replyTerm, Clock::now()});
+    cv.notify_all();
+}
+
+void setReplyDelay(int ms) {
+    std::lock_guard<std::mutex> lock(m);
+    inst.replyDelayMs = ms;
+}
+
+void holdOpen(bool hold) {
+    std::lock_guard<std::mutex> lock(m);
+    holding = hold;
     cv.notify_all();
 }
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -191,7 +192,83 @@ TEST(queue_full_is_minus_3) {
     }
     CHECK(sawFull);
     CHECK(accepted <= kMaxJobs + 1);
+    char text[64] = "";
+    CHECK(e->lastError(h, text, sizeof text) == kErrQueueFull);
+    CHECK(std::strstr(text, "queue") != nullptr);
     e->closeAll(0);
+}
+
+TEST(watch_table_full_is_minus_3) {
+    auto e = makeEngine(echoInstrument());
+    const int32_t h = e->open(kSocket, "");
+    for (int i = 0; i < kMaxWatches; ++i) CHECK(e->watch(h, "PING?", 1000) == i + 1);
+    CHECK(e->watch(h, "PING?", 1000) == kErrQueueFull);
+    char text[64] = "";
+    CHECK(e->lastError(h, text, sizeof text) == kErrQueueFull);
+    CHECK(std::strstr(text, "watch") != nullptr);
+}
+
+TEST(late_reply_is_not_taken_for_the_next_reply) {
+    fake::Instrument inst = echoInstrument();
+    inst.replyDelayMs = 150;
+    auto e = makeEngine(inst);
+    const int32_t h = e->open(kSocket, "timeout=100");
+    CHECK(waitFor([&] { return e->state(h) == 1; }));
+    char out[64] = "";
+    CHECK(waitResult(*e, h, e->query(h, "A?"), out, sizeof out) == kErrTimeout);
+    fake::setReplyDelay(0);  // the answer to A? still arrives, 50 ms too late
+    CHECK(waitResult(*e, h, e->query(h, "B?"), out, sizeof out) == kDone);
+    CHECK(std::strcmp(out, "REPLY:B?") == 0);
+}
+
+TEST(stale_input_is_dropped_before_a_query) {
+    auto e = makeEngine(echoInstrument());
+    const int32_t h = e->open(kSocket, "");
+    CHECK(waitFor([&] { return e->state(h) == 1; }));
+    fake::push("NOISE");
+    char out[64] = "";
+    CHECK(waitResult(*e, h, e->query(h, "B?"), out, sizeof out) == kDone);
+    CHECK(std::strcmp(out, "REPLY:B?") == 0);
+}
+
+TEST(close_sends_queued_writes_but_not_queries) {
+    fake::Instrument inst = echoInstrument();
+    inst.replyDelayMs = 200;
+    auto e = makeEngine(inst);
+    const int32_t h = e->open(kSocket, "");
+    CHECK(waitFor([&] { return e->state(h) == 1; }));
+    CHECK(e->query(h, "BUSY?") > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(e->query(h, "SKIPPED?") > 0);
+    CHECK(e->write(h, "RUN 0") > 0);
+    CHECK(e->closeAll(2000) == 1);
+    const auto w = fake::writes();
+    CHECK(std::find(w.begin(), w.end(), std::string("RUN 0\n")) != w.end());
+    CHECK(std::find(w.begin(), w.end(), std::string("SKIPPED?\n")) == w.end());
+}
+
+TEST(job_queued_before_a_failed_open_reports_the_error) {
+    fake::Instrument inst = echoInstrument();
+    inst.failOpen = true;
+    auto e = makeEngine(inst);
+    fake::holdOpen(true);
+    const int32_t h = e->open(kSocket, "");
+    const int32_t job = e->query(h, "X?");
+    fake::holdOpen(false);
+    CHECK(job > 0);
+    CHECK(waitFor([&] { return e->state(h) == kErrVisa; }));
+    char out[16] = "";
+    CHECK(e->result(h, job, out, sizeof out) == kErrVisa);
+}
+
+TEST(readterm_none_reply_ends_at_timeout) {
+    fake::Instrument inst = echoInstrument();
+    inst.endIndicator = false;
+    auto e = makeEngine(inst);
+    const int32_t h = e->open(kSocket, "readterm=none;timeout=100");
+    char out[32] = "";
+    CHECK(waitResult(*e, h, e->query(h, "X?"), out, sizeof out) == kDone);
+    CHECK(std::strcmp(out, "REPLY:X?") == 0);
 }
 
 TEST(watch_updates_sequence_and_age) {
@@ -218,7 +295,7 @@ TEST(watch_reports_error_then_recovers) {
     fake::Instrument inst;
     auto calls = std::make_shared<std::atomic<int>>(0);
     inst.respond = [calls](const std::string&) -> std::optional<std::string> {
-        if (calls->fetch_add(1) < 2) return std::nullopt;
+        if (calls->fetch_add(1) < 3) return std::nullopt;
         return std::string("OK");
     };
     auto e = makeEngine(inst);

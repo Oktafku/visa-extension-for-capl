@@ -102,13 +102,21 @@ private:
         char errText[256];
     };
 
+    // What a worker knows about its open VISA session. Only the worker thread touches it.
+    struct Conn {
+        const VisaApi* api;
+        ViSession vi;
+        SessionOptions opt;
+        bool stream;        // serial port or raw TCP socket: input can arrive late and is drained
+        uint32_t resyncMs;  // > 0: before the next write, drop input until the line is quiet this long
+    };
+
     Session* sessionFor(int32_t h, int32_t& err);  // caller holds mutex_
     int32_t submit(int32_t h, Kind kind, const char* command);
     void worker(int index);
-    void serve(Session& s, const VisaApi& api, ViSession vi, std::unique_lock<std::mutex>& lock);
-    static bool configure(const VisaApi& api, ViSession vi, const SessionOptions& o, char* err);
-    static int32_t execute(const VisaApi& api, ViSession vi, const SessionOptions& o, const Job& job,
-                           char* reply, char* err);
+    void serve(Session& s, Conn& c, std::unique_lock<std::mutex>& lock);
+    static bool configure(Conn& c, const char* resource, char* err);
+    static int32_t execute(Conn& c, const Job& job, char* reply, char* err);
     static void setError(Session& s, int32_t code, const char* text);  // caller holds mutex_
 
     VisaProvider provider_;

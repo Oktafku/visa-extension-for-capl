@@ -19,10 +19,13 @@ struct Instrument {
     size_t chunk = 0;      // max bytes per viRead call, 0 = no limit
     bool failOpen = false;
     char replyTerm = '\n';  // appended to every reply
+    bool endIndicator = true;  // false: like a serial line, a read without termchar ends only at the timeout
 };
 
 void reset(const Instrument& instrument);
 void push(const std::string& unsolicited);  // a reply that arrives without a command
+void setReplyDelay(int ms);                  // for replies to later commands
+void holdOpen(bool hold);                    // while true, viOpen waits
 
 const vx::VisaApi* provider(char* err, size_t errSize);
 const vx::VisaApi* missingProvider(char* err, size_t errSize);

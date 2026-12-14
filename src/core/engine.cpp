@@ -1,6 +1,7 @@
 #include "core/engine.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -34,40 +35,32 @@ int32_t visaError(const VisaApi& api, ViSession vi, ViStatus st, const char* wha
     return st == VI_ERROR_TMO ? kErrTimeout : kErrVisa;
 }
 
-// Drops the rest of a reply that did not fit, so it cannot end up in the next reply.
-void discardRest(const VisaApi& api, ViSession vi) {
-    unsigned char scratch[256];
-    for (int i = 0; i < 4096; ++i) {
-        ViUInt32 got = 0;
-        if (api.read(vi, scratch, sizeof scratch, &got) != VI_SUCCESS_MAX_CNT) return;
-    }
+// Longest quiet period the worker waits for after a timeout before it sends the next command.
+constexpr uint32_t kMaxResyncMs = 1000;
+// Quiet period after a reply that did not fit: its rest is normally already on the way.
+constexpr uint32_t kOverflowResyncMs = 50;
+
+bool endsWithSocket(const char* resource) {
+    const size_t n = std::strlen(resource);
+    const char* suffix = "::SOCKET";
+    const size_t k = std::strlen(suffix);
+    if (n < k) return false;
+    for (size_t i = 0; i < k; ++i)
+        if (std::toupper(static_cast<unsigned char>(resource[n - k + i])) != suffix[i]) return false;
+    return true;
 }
 
-int32_t readReply(const VisaApi& api, ViSession vi, const SessionOptions& o, char* reply, char* errText) {
-    const size_t cap = kTextSize - 1;
-    size_t total = 0;
-    for (;;) {
+// Reads and drops input until a read stays empty for quietMs (0: only what has already arrived), then
+// restores the session timeout. Bounded, so a device that never stops sending cannot hold the worker.
+ViStatus drainInput(const VisaApi& api, ViSession vi, uint32_t quietMs, uint32_t timeoutMs) {
+    ViStatus st = api.setAttribute(vi, VI_ATTR_TMO_VALUE, quietMs);
+    if (st < 0) return st;
+    unsigned char scratch[256];
+    for (int i = 0; i < 64; ++i) {
         ViUInt32 got = 0;
-        const ViStatus st = api.read(vi, reinterpret_cast<unsigned char*>(reply) + total,
-                                     static_cast<ViUInt32>(cap - total), &got);
-        total += std::min<size_t>(got, cap - total);
-        if (st < 0) {
-            reply[0] = '\0';
-            return visaError(api, vi, st, "read", errText);
-        }
-        if (st != VI_SUCCESS_MAX_CNT) break;  // terminator or END seen
-        if (total >= cap) {
-            discardRest(api, vi);
-            break;
-        }
+        if (api.read(vi, scratch, sizeof scratch, &got) < 0 && got == 0) break;  // quiet, or an error
     }
-    while (total > 0) {
-        const unsigned char last = static_cast<unsigned char>(reply[total - 1]);
-        if (last != '\r' && last != '\n' && !(o.readTerm >= 0 && last == o.readTerm)) break;
-        --total;
-    }
-    reply[total] = '\0';
-    return kDone;
+    return api.setAttribute(vi, VI_ATTR_TMO_VALUE, timeoutMs);
 }
 
 }  // namespace
@@ -171,7 +164,10 @@ int32_t Engine::submit(int32_t h, Kind kind, const char* command) {
     int32_t err = 0;
     Session* s = sessionFor(h, err);
     if (s == nullptr || err != 0) return err;
-    if (s->queueCount >= kMaxJobs) return kErrQueueFull;
+    if (s->queueCount >= kMaxJobs) {
+        setError(*s, kErrQueueFull, "job queue is full; wait for results before sending more");
+        return kErrQueueFull;
+    }
     Job& j = s->queue[(s->queueHead + s->queueCount) % kMaxJobs];
     j.id = s->nextJobId;
     s->nextJobId = s->nextJobId == INT32_MAX ? 1 : s->nextJobId + 1;
@@ -195,7 +191,8 @@ int32_t Engine::result(int32_t h, int32_t job, char* out, int32_t size) {
     if (job <= 0) return kErrUnknownJob;
     if (s->currentJob == job) return kPending;
     for (int i = 0; i < s->queueCount; ++i)
-        if (s->queue[(s->queueHead + i) % kMaxJobs].id == job) return kPending;
+        if (s->queue[(s->queueHead + i) % kMaxJobs].id == job)
+            return s->state == State::Failed ? s->errCode : kPending;  // a failed session never runs it
     for (const auto& r : s->results) {
         if (r.id != job) continue;
         copyOut(out, size, r.text);
@@ -225,6 +222,7 @@ int32_t Engine::watch(int32_t h, const char* command, int32_t periodMs) {
         s->cv.notify_one();
         return i + 1;
     }
+    setError(*s, kErrQueueFull, "all watches of this session are in use");
     return kErrQueueFull;
 }
 
@@ -298,8 +296,7 @@ void Engine::worker(int index) {
     Session& s = sessions_[index];  // resource and options are fixed until this thread is joined
     char err[256] = "";
     ViSession rm = 0;
-    ViSession vi = 0;
-    const VisaApi* api = provider_(err, sizeof err);
+    Conn c{provider_(err, sizeof err), 0, s.options, false, 0};
     bool ready = false;
 
     auto fail = [&](int32_t code, const char* text) {
@@ -308,17 +305,17 @@ void Engine::worker(int index) {
         if (!s.stop) s.state = State::Failed;
     };
 
-    if (api == nullptr) {
+    if (c.api == nullptr) {
         fail(kErrNoVisa, err);
     } else {
-        ViStatus st = api->openDefaultRM(&rm);
+        ViStatus st = c.api->openDefaultRM(&rm);
         if (st < 0) {
             rm = 0;
-            fail(visaError(*api, 0, st, "viOpenDefaultRM", err), err);
-        } else if ((st = api->open(rm, s.resource, 0, 0, &vi)) < 0) {
-            vi = 0;
-            fail(visaError(*api, rm, st, "viOpen", err), err);
-        } else if (!configure(*api, vi, s.options, err)) {
+            fail(visaError(*c.api, 0, st, "viOpenDefaultRM", err), err);
+        } else if ((st = c.api->open(rm, s.resource, 0, 0, &c.vi)) < 0) {
+            c.vi = 0;
+            fail(visaError(*c.api, rm, st, "viOpen", err), err);
+        } else if (!configure(c, s.resource, err)) {
             fail(kErrVisa, err);
         } else {
             ready = true;
@@ -327,20 +324,23 @@ void Engine::worker(int index) {
 
     std::unique_lock<std::mutex> lock(mutex_);
     if (ready && !s.stop) s.state = State::Ready;
-    if (ready) serve(s, *api, vi, lock);
+    if (ready) serve(s, c, lock);
     s.cv.wait(lock, [&s] { return s.stop; });
     lock.unlock();
 
-    if (api != nullptr) {
-        if (vi != 0) api->close(vi);
-        if (rm != 0) api->close(rm);
+    if (c.api != nullptr) {
+        if (c.vi != 0) c.api->close(c.vi);
+        if (rm != 0) c.api->close(rm);
     }
     lock.lock();
     s.state = State::Done;
     doneCv_.notify_all();
 }
 
-bool Engine::configure(const VisaApi& api, ViSession vi, const SessionOptions& o, char* err) {
+bool Engine::configure(Conn& c, const char* resource, char* err) {
+    const VisaApi& api = *c.api;
+    const ViSession vi = c.vi;
+    const SessionOptions& o = c.opt;
     struct Setting {
         ViAttr attr;
         ViAttrState value;
@@ -354,7 +354,9 @@ bool Engine::configure(const VisaApi& api, ViSession vi, const SessionOptions& o
     if (!apply({VI_ATTR_TMO_VALUE, o.timeoutMs, "set timeout"})) return false;
 
     uint16_t intf = 0;
-    if (api.getAttribute(vi, VI_ATTR_INTF_TYPE, &intf) >= 0 && intf == VI_INTF_ASRL) {
+    const bool serial = api.getAttribute(vi, VI_ATTR_INTF_TYPE, &intf) >= 0 && intf == VI_INTF_ASRL;
+    c.stream = serial || endsWithSocket(resource);
+    if (serial) {
         const Setting serial[] = {
             {VI_ATTR_ASRL_BAUD, o.baud, "set baud rate"},
             {VI_ATTR_ASRL_DATA_BITS, o.dataBits, "set data bits"},
@@ -377,18 +379,21 @@ bool Engine::configure(const VisaApi& api, ViSession vi, const SessionOptions& o
     return apply({VI_ATTR_TERMCHAR_EN, VI_FALSE, "disable termination character"});
 }
 
-void Engine::serve(Session& s, const VisaApi& api, ViSession vi, std::unique_lock<std::mutex>& lock) {
+void Engine::serve(Session& s, Conn& c, std::unique_lock<std::mutex>& lock) {
     Job job;
     char reply[kTextSize];
     char err[256];
-    while (!s.stop) {
+    for (;;) {
         if (s.queueCount > 0) {
             std::memcpy(&job, &s.queue[s.queueHead], sizeof job);
             s.queueHead = (s.queueHead + 1) % kMaxJobs;
             --s.queueCount;
+            // After close, queued writes still go out (for example a final stop command); results of
+            // queries and reads could no longer be collected, so those are skipped.
+            if (s.stop && job.kind != Kind::Write) continue;
             s.currentJob = job.id;
             lock.unlock();
-            const int32_t status = execute(api, vi, s.options, job, reply, err);
+            const int32_t status = execute(c, job, reply, err);
             lock.lock();
             Result& r = s.results[s.resultNext];
             s.resultNext = (s.resultNext + 1) % kMaxResults;
@@ -399,6 +404,7 @@ void Engine::serve(Session& s, const VisaApi& api, ViSession vi, std::unique_loc
             s.currentJob = 0;
             continue;
         }
+        if (s.stop) return;
 
         const auto now = Clock::now();
         int due = -1;
@@ -419,7 +425,7 @@ void Engine::serve(Session& s, const VisaApi& api, ViSession vi, std::unique_loc
         job.kind = Kind::Query;
         std::memcpy(job.text, s.watches[due].command, sizeof job.text);
         lock.unlock();
-        const int32_t status = execute(api, vi, s.options, job, reply, err);
+        const int32_t status = execute(c, job, reply, err);
         lock.lock();
         Watch& w = s.watches[due];
         if (status == kDone) {
@@ -435,24 +441,56 @@ void Engine::serve(Session& s, const VisaApi& api, ViSession vi, std::unique_loc
     }
 }
 
-int32_t Engine::execute(const VisaApi& api, ViSession vi, const SessionOptions& o, const Job& job, char* reply,
-                        char* err) {
+int32_t Engine::execute(Conn& c, const Job& job, char* reply, char* err) {
+    const VisaApi& api = *c.api;
     reply[0] = '\0';
     err[0] = '\0';
     if (job.kind != Kind::Read) {
+        if (c.stream) {
+            // A late or unsolicited answer must not be taken for the answer to this command.
+            const ViStatus st = drainInput(api, c.vi, c.resyncMs, c.opt.timeoutMs);
+            c.resyncMs = 0;
+            if (st < 0) return visaError(api, c.vi, st, "drain input", err);
+        }
         unsigned char buf[kTextSize + 2];
         const size_t len = std::strlen(job.text);
         std::memcpy(buf, job.text, len);
-        std::memcpy(buf + len, o.term, static_cast<size_t>(o.termLen));
-        const size_t n = len + static_cast<size_t>(o.termLen);
+        std::memcpy(buf + len, c.opt.term, static_cast<size_t>(c.opt.termLen));
+        const size_t n = len + static_cast<size_t>(c.opt.termLen);
         if (n > 0) {
             ViUInt32 written = 0;
-            const ViStatus st = api.write(vi, buf, static_cast<ViUInt32>(n), &written);
-            if (st < 0) return visaError(api, vi, st, "write", err);
+            const ViStatus st = api.write(c.vi, buf, static_cast<ViUInt32>(n), &written);
+            if (st < 0) return visaError(api, c.vi, st, "write", err);
         }
         if (job.kind == Kind::Write) return kDone;
     }
-    return readReply(api, vi, o, reply, err);
+
+    const size_t cap = kTextSize - 1;
+    size_t total = 0;
+    for (;;) {
+        ViUInt32 got = 0;
+        const ViStatus st = api.read(c.vi, reinterpret_cast<unsigned char*>(reply) + total,
+                                     static_cast<ViUInt32>(cap - total), &got);
+        total += std::min<size_t>(got, cap - total);
+        if (st == VI_ERROR_TMO && c.opt.readTerm < 0 && total > 0) break;  // no terminator: ends at the timeout
+        if (st < 0) {
+            reply[0] = '\0';
+            c.resyncMs = std::min(c.opt.timeoutMs, kMaxResyncMs);
+            return visaError(api, c.vi, st, "read", err);
+        }
+        if (st != VI_SUCCESS_MAX_CNT) break;  // terminator or END seen
+        if (total >= cap) {
+            c.resyncMs = kOverflowResyncMs;  // the rest of this reply is dropped before the next command
+            break;
+        }
+    }
+    while (total > 0) {
+        const unsigned char last = static_cast<unsigned char>(reply[total - 1]);
+        if (last != '\r' && last != '\n' && !(c.opt.readTerm >= 0 && last == c.opt.readTerm)) break;
+        --total;
+    }
+    reply[total] = '\0';
+    return kDone;
 }
 
 Engine& defaultEngine() {
