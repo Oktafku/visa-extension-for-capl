@@ -1,0 +1,209 @@
+/*@!Encoding:1252*/
+// Chamber node: connects to a climatic chamber through VisaExtension.dll and mirrors it in system
+// variables, so test modules, panels and other nodes use the chamber without any VISA code.
+// Runs as a CANoe simulation node or a CANalyzer program node.
+// Status: untested in CANoe and CANalyzer so far.
+//
+// System variables (namespace Chamber, defined at measurement start, no .vsysvar file needed):
+//   TempActual    latest temperature reading
+//   TempSetpoint  write a new value here to send it to the chamber
+//   RunRequest    write 1 to start, 0 to stop; the node sends it and sets -1 again
+//   Running       1 while the chamber reports that it runs
+//   ReadingAgeMs  age of the latest temperature reading in ms; stays -1 until the node is connected,
+//                 has read the chamber's own setpoint and has a first reading, so wait for it to be
+//                 0 or more before writing TempSetpoint
+//   Status        latest status reply, as text
+//   Error         latest error text ("" while readings arrive)
+//
+// The commands below match the simulator (sim/chamber_sim.py). Real chambers use their own command
+// set: change the resource, options and commands to match your controller's manual.
+includes
+{
+  #include "VisaExtension.cin"
+}
+
+variables
+{
+  char gResource[128] = "TCPIP0::127.0.0.1::5025::SOCKET";
+  char gOptions[128] = "timeout=2000";
+  char gCmdTemp[32] = "TEMP?";
+  char gCmdSetpoint[32] = "TEMP:SET?";
+  char gCmdSetSetpoint[32] = "TEMP:SET %.2f";
+  char gCmdRunning[32] = "RUN?";
+  char gCmdRun[32] = "RUN %d";
+  char gCmdStatus[32] = "STAT?";
+  long gPollMs = 1000;     // how often the DLL asks for each reading
+  long gCycleMs = 250;     // how often this node copies readings and checks for new requests
+
+  long gHandle;
+  long gWatchTemp;
+  long gWatchRunning;
+  long gWatchStatus;
+  long gSetpointJob;       // first TEMP:SET? read, so the start of a measurement keeps the chamber's setpoint
+  long gSetpointKnown;
+  double gSentSetpoint;
+  long gTempSeq;           // number of the latest temperature reading that parsed as a number
+  double gTempAtNs;        // when that reading arrived, in measurement time (ns)
+  long gErrorShown;
+  msTimer tCycle;
+}
+
+on preStart
+{
+  sysDefineNamespace("Chamber");
+  sysDefineVariableFloat("Chamber", "TempActual", 0);
+  sysDefineVariableFloat("Chamber", "TempSetpoint", 0);
+  sysDefineVariableFloat("Chamber", "RunRequest", -1);
+  sysDefineVariableFloat("Chamber", "Running", 0);
+  sysDefineVariableFloat("Chamber", "ReadingAgeMs", -1);
+  sysDefineVariableString("Chamber", "Status", "");
+  sysDefineVariableString("Chamber", "Error", "");
+}
+
+on start
+{
+  gWatchTemp = 0;
+  gWatchRunning = 0;
+  gWatchStatus = 0;
+  gSetpointJob = 0;
+  gSetpointKnown = 0;
+  gTempSeq = 0;
+  gErrorShown = 0;
+  gHandle = visaOpen(gResource, gOptions);
+  if (gHandle < 0)
+  {
+    showError(0);
+    return;
+  }
+  setTimer(tCycle, gCycleMs);
+}
+
+on timer tCycle
+{
+  long state;
+
+  state = visaState(gHandle);
+  if (state < 0)
+  {
+    showError(gHandle);   // the session ended; restart the measurement to try again
+    return;
+  }
+  if (state == 1)
+  {
+    if (gWatchTemp == 0)
+      startWatches();
+    sendSetpoint();
+    copyReadings();
+    sendRunRequest();
+  }
+  setTimer(tCycle, gCycleMs);
+}
+
+on stopMeasurement
+{
+  visaCloseAll(500);
+}
+
+void startWatches()
+{
+  // Queued before the watches: the DLL runs queued jobs first, so the setpoint is known before the
+  // first reading.
+  gSetpointJob = visaQuery(gHandle, gCmdSetpoint);
+  gWatchTemp = visaWatch(gHandle, gCmdTemp, gPollMs);
+  gWatchRunning = visaWatch(gHandle, gCmdRunning, gPollMs);
+  gWatchStatus = visaWatch(gHandle, gCmdStatus, gPollMs);
+  if (gWatchTemp < 0 || gWatchRunning < 0 || gWatchStatus < 0 || gSetpointJob < 0)
+    showError(gHandle);
+}
+
+void copyReadings()
+{
+  char reply[256];
+  double value;
+  long seq;
+
+  seq = visaWatchText(gHandle, gWatchTemp, reply);
+  if (seq > 0 && seq != gTempSeq && visaField(reply, 0, value) == 1)
+  {
+    gTempSeq = seq;
+    gTempAtNs = TimeNowNS() - visaWatchAge(gHandle, gWatchTemp) * 1000000.0;
+    sysSetVariableFloat("Chamber", "TempActual", value);
+    if (gErrorShown)
+    {
+      sysSetVariableString("Chamber", "Error", "");
+      gErrorShown = 0;
+    }
+  }
+  else if (seq < 0 && gErrorShown == 0)
+  {
+    showError(gHandle);   // shown once until readings arrive again
+  }
+  // Age of the latest temperature that parsed, so a stuck or garbled reading shows up as old.
+  if (gTempSeq > 0 && gSetpointKnown == 1)
+    sysSetVariableFloat("Chamber", "ReadingAgeMs", (TimeNowNS() - gTempAtNs) / 1000000.0);
+
+  seq = visaWatchText(gHandle, gWatchRunning, reply);
+  if (seq > 0 && visaField(reply, 0, value) == 1)
+    sysSetVariableFloat("Chamber", "Running", value);
+
+  seq = visaWatchText(gHandle, gWatchStatus, reply);
+  if (seq > 0)
+    sysSetVariableString("Chamber", "Status", reply);
+}
+
+void sendSetpoint()
+{
+  char reply[64];
+  char command[64];
+  double wanted;
+  long status;
+
+  if (gSetpointKnown == 0)
+  {
+    // Wait for the chamber's own setpoint before sending anything.
+    status = visaResultText(gHandle, gSetpointJob, reply);
+    if (status == VISA_PENDING)
+      return;
+    if (status == VISA_DONE && visaField(reply, 0, wanted) == 1)
+      sysSetVariableFloat("Chamber", "TempSetpoint", wanted);
+    else
+      showError(gHandle);
+    gSentSetpoint = sysGetVariableFloat("Chamber", "TempSetpoint");
+    gSetpointKnown = 1;
+    return;
+  }
+  wanted = sysGetVariableFloat("Chamber", "TempSetpoint");
+  if (wanted == gSentSetpoint)
+    return;
+  snprintf(command, elcount(command), gCmdSetSetpoint, wanted);
+  if (visaWrite(gHandle, command) > 0)
+    gSentSetpoint = wanted;
+}
+
+void sendRunRequest()
+{
+  char command[32];
+  double request;
+  long run;
+
+  request = sysGetVariableFloat("Chamber", "RunRequest");
+  if (request < 0)
+    return;
+  run = 0;
+  if (request >= 0.5)
+    run = 1;
+  snprintf(command, elcount(command), gCmdRun, run);
+  if (visaWrite(gHandle, command) > 0)
+    sysSetVariableFloat("Chamber", "RunRequest", -1);
+}
+
+void showError(long h)
+{
+  char text[256];
+  long code;
+
+  code = visaErrorText(h, text);
+  sysSetVariableString("Chamber", "Error", text);
+  gErrorShown = 1;
+  write("Chamber error %d: %s", code, text);
+}

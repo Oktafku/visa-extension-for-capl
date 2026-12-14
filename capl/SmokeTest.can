@@ -1,0 +1,90 @@
+/*@!Encoding:1252*/
+// Smoke test for VisaExtension.dll: opens one resource, sends *IDN? and prints the reply in the
+// Write window. Runs as a CANoe simulation node or a CANalyzer program node.
+// Status: untested in CANoe and CANalyzer so far.
+//
+// With the simulator (sim/chamber_sim.py) on the same PC, keep the resource below. For a serial
+// instrument use for example "ASRL3::INSTR" (COM3) and set gOptions, e.g. "baud=19200;term=CRLF".
+includes
+{
+  #include "VisaExtension.cin"
+}
+
+variables
+{
+  char gResource[128] = "TCPIP0::127.0.0.1::5025::SOCKET";
+  char gOptions[128] = "";
+  long gHandle;
+  long gJob;
+  long gTicks;
+  msTimer tPoll;
+}
+
+on start
+{
+  write("VisaExtension.dll version %d", visaVersion());
+  gJob = 0;
+  gTicks = 0;
+  gHandle = visaOpen(gResource, gOptions);
+  if (gHandle < 0)
+  {
+    smokeFailed(0);
+    return;
+  }
+  setTimer(tPoll, 100);
+}
+
+on timer tPoll
+{
+  long status;
+  char reply[1024];
+
+  gTicks = gTicks + 1;
+  if (gTicks > 100)
+  {
+    write("Smoke test: no answer within 10 s");
+    return;
+  }
+  if (gJob == 0)
+  {
+    status = visaState(gHandle);
+    if (status < 0)
+    {
+      smokeFailed(gHandle);
+      return;
+    }
+    if (status == 1)
+      gJob = visaQuery(gHandle, "*IDN?");
+    if (gJob < 0)
+    {
+      smokeFailed(gHandle);
+      return;
+    }
+    setTimer(tPoll, 100);
+    return;
+  }
+  status = visaResultText(gHandle, gJob, reply);
+  if (status == VISA_PENDING)
+  {
+    setTimer(tPoll, 100);
+    return;
+  }
+  if (status == VISA_DONE)
+    write("Smoke test passed: %s", reply);
+  else
+    smokeFailed(gHandle);
+}
+
+on stopMeasurement
+{
+  visaCloseAll(500);
+}
+
+void smokeFailed(long h)
+{
+  char text[256];
+  long code;
+
+  code = visaErrorText(h, text);
+  write("Smoke test failed (%d): %s", code, text);
+}
