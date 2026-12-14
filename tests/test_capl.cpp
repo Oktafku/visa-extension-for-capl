@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 
 #include "capl/capl_table.h"
 #include "core/engine.h"
@@ -86,4 +87,9 @@ TEST(capl_calls_reach_the_engine) {
     char text[64] = "";
     CHECK(visaLastError(0, text, static_cast<int32_t>(sizeof text)) == vx::kErrBadArg);
     CHECK(std::strstr(text, "unknown option") != nullptr);
+}
+
+TEST(capl_calls_do_not_let_exceptions_out) {
+    CHECK(vx::capl::guarded([]() -> int32_t { throw std::runtime_error("boom"); }) == vx::kErrVisa);
+    CHECK(vx::capl::guarded([]() -> int32_t { return 7; }) == 7);
 }

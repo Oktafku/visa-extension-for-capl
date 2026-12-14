@@ -16,6 +16,17 @@
 namespace vx::capl {
 
 constexpr int32_t kDllVersion = 1;  // returned by visaVersion()
+constexpr int32_t kErrInternal = -6;  // an unexpected C++ exception, reported like a VISA error
+
+// Runs f and turns any exception into kErrInternal, so no exception reaches CANoe.
+template <typename F>
+int32_t guarded(F&& f) noexcept {
+    try {
+        return f();
+    } catch (...) {
+        return kErrInternal;
+    }
+}
 
 using Function = void(VX_CALL*)();
 

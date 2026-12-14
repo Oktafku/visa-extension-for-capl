@@ -37,35 +37,49 @@ constexpr char kRefDouble = static_cast<char>('F' - 128);  // "float&" in CAPL
 
 }  // namespace
 
+static_assert(vx::capl::kErrInternal == vx::kErrVisa, "internal errors are reported as VISA errors");
+
+using vx::capl::guarded;
+
 VX_EXPORT int32_t VX_CALL visaOpen(const char* resource, const char* options) {
-    pinModule();
-    return vx::defaultEngine().open(resource, options);
+    return guarded([&] {
+        pinModule();
+        return vx::defaultEngine().open(resource, options);
+    });
 }
-VX_EXPORT int32_t VX_CALL visaState(int32_t h) { return vx::defaultEngine().state(h); }
+VX_EXPORT int32_t VX_CALL visaState(int32_t h) {
+    return guarded([&] { return vx::defaultEngine().state(h); });
+}
 VX_EXPORT int32_t VX_CALL visaWrite(int32_t h, const char* command) {
-    return vx::defaultEngine().write(h, command);
+    return guarded([&] { return vx::defaultEngine().write(h, command); });
 }
 VX_EXPORT int32_t VX_CALL visaQuery(int32_t h, const char* command) {
-    return vx::defaultEngine().query(h, command);
+    return guarded([&] { return vx::defaultEngine().query(h, command); });
 }
-VX_EXPORT int32_t VX_CALL visaRead(int32_t h) { return vx::defaultEngine().read(h); }
+VX_EXPORT int32_t VX_CALL visaRead(int32_t h) {
+    return guarded([&] { return vx::defaultEngine().read(h); });
+}
 VX_EXPORT int32_t VX_CALL visaResult(int32_t h, int32_t job, char* reply, int32_t size) {
-    return vx::defaultEngine().result(h, job, reply, size);
+    return guarded([&] { return vx::defaultEngine().result(h, job, reply, size); });
 }
 VX_EXPORT int32_t VX_CALL visaWatch(int32_t h, const char* command, int32_t periodMs) {
-    return vx::defaultEngine().watch(h, command, periodMs);
+    return guarded([&] { return vx::defaultEngine().watch(h, command, periodMs); });
 }
 VX_EXPORT int32_t VX_CALL visaWatchRead(int32_t h, int32_t watch, char* reply, int32_t size) {
-    return vx::defaultEngine().watchRead(h, watch, reply, size);
+    return guarded([&] { return vx::defaultEngine().watchRead(h, watch, reply, size); });
 }
 VX_EXPORT int32_t VX_CALL visaWatchAge(int32_t h, int32_t watch) {
-    return vx::defaultEngine().watchAge(h, watch);
+    return guarded([&] { return vx::defaultEngine().watchAge(h, watch); });
 }
 VX_EXPORT int32_t VX_CALL visaLastError(int32_t h, char* text, int32_t size) {
-    return vx::defaultEngine().lastError(h, text, size);
+    return guarded([&] { return vx::defaultEngine().lastError(h, text, size); });
 }
-VX_EXPORT int32_t VX_CALL visaClose(int32_t h) { return vx::defaultEngine().close(h); }
-VX_EXPORT int32_t VX_CALL visaCloseAll(int32_t waitMs) { return vx::defaultEngine().closeAll(waitMs); }
+VX_EXPORT int32_t VX_CALL visaClose(int32_t h) {
+    return guarded([&] { return vx::defaultEngine().close(h); });
+}
+VX_EXPORT int32_t VX_CALL visaCloseAll(int32_t waitMs) {
+    return guarded([&] { return vx::defaultEngine().closeAll(waitMs); });
+}
 VX_EXPORT int32_t VX_CALL visaField(const char* text, int32_t index, double* value) {
     if (text == nullptr || value == nullptr) return 0;
     return vx::parseField(text, index, value) ? 1 : 0;
