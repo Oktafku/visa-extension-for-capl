@@ -132,12 +132,13 @@ def test_serial_port_answers_queries():
     name = os.ttyname(slave)
     threading.Thread(target=chamber_sim.serve_serial, args=(chamber_sim.Chamber(), name, 9600),
                      daemon=True).start()
-    time.sleep(0.3)
-    os.write(master, b"RUN?\n")
+    # Opening the port discards pending input, so repeat the query until the simulator answers.
     data = b""
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 5
     while not data.endswith(b"\n") and time.monotonic() < deadline:
-        ready, _, _ = select.select([master], [], [], 0.1)
+        if not data:
+            os.write(master, b"RUN?\n")
+        ready, _, _ = select.select([master], [], [], 0.2)
         if ready:
             data += os.read(master, 64)
-    assert data == b"0\n"
+    assert data.splitlines()[0] == b"0"

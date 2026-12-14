@@ -45,11 +45,14 @@ jobs:
           cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Check that the DLL needs no Visual C++ runtime
+      - name: Check the DLL exports the CAPL table and needs no Visual C++ runtime
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = & $vswhere -latest -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $exports = & $dumpbin /nologo /exports build\Release\VisaExtension.dll | Out-String
+          Write-Output $exports
+          if ($exports -notmatch "\bcaplDllTable4\b") { throw "VisaExtension.dll does not export caplDllTable4" }
           $deps = & $dumpbin /nologo /dependents build\Release\VisaExtension.dll | Out-String
           Write-Output $deps
           if ($deps -match "(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt") { throw "VisaExtension.dll depends on the Visual C++ runtime" }

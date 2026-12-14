@@ -21,6 +21,7 @@ Serves TCP on 127.0.0.1 (VISA resource TCPIP0::127.0.0.1::5025::SOCKET), or a se
 """
 
 import argparse
+import os
 import socketserver
 import threading
 import time
@@ -133,7 +134,8 @@ def serve_stream(chamber, readline, write, latency_ms=0):
 
 
 class _TcpServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
+    # Quick restarts on Linux and macOS. Not on Windows, where it would let two simulators share a port.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
 
