@@ -436,6 +436,11 @@ MIT, see [LICENSE](LICENSE).
 
 Maintained by Bug Zapper.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bugzapper-logo-dark.svg">
+  <img src="docs/bugzapper-logo.svg" alt="Bug Zapper" width="140">
+</picture>
+
 ## Trademarks
 
 CANoe, CANalyzer and CANape are trademarks of Vector Informatik GmbH. NI-VISA is a trademark of
