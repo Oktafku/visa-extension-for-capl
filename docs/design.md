@@ -1,6 +1,7 @@
-# Design: VISA instrument control from Vector CANoe, CANalyzer and CANape
+# Design: VISA instrument control for Vector CANoe, CANalyzer and CANape
 
 - Status: proof of concept, design agreed 2026-12-13
+- Not affiliated with Vector Informatik or NI; see the [README's Trademarks section](../README.md#trademarks).
 - Scope of this document: what gets built in the PoC, why this way, and what is left for later
 
 ## 1. Intent
@@ -115,10 +116,11 @@ installed, the open fails with a clear error and CANoe keeps running.
 - Reads stop at the read terminator; trailing CR and LF are stripped from the reply. With
   `readterm=none` a reply ends at the timeout.
 - On serial ports and raw TCP sockets (`::SOCKET`) the worker drops input that is already waiting before
-  each command. After a timeout, or a reply too long for the buffer, it first waits until the line has
-  been quiet for up to 1 s (or the timeout, if shorter). So a late answer is never reported as the answer
-  to the next command. Other interfaces (GPIB, USB, VXI-11) are not drained, because a read without a
-  query can make an instrument log an error there.
+  each command. After a timeout it first waits until the line has been quiet for up to 1 s (or the
+  timeout, if shorter); after a reply too long for the buffer, for 50 ms. A late answer that arrives
+  before the next command is sent is dropped; one that arrives later can still be taken for the next
+  reply. The quiet period is a heuristic, not a guarantee. Other interfaces (GPIB, USB, VXI-11, HiSLIP)
+  are not drained, because a read without a query can make an instrument log an error there.
 
 ### 5.6 CAPL functions
 

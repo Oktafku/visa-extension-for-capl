@@ -159,10 +159,12 @@ replies.
   session, replies up to 1023 characters. Apart from the first call, which creates the session table,
   and `visaOpen`, which starts a thread, CAPL calls do not allocate memory.
 - On serial ports and raw TCP sockets the worker drops input that is already waiting before each
-  command. After a timeout it first waits until the line has been quiet for up to 1 s. So a late answer
-  is never reported as the answer to the next command. Send commands that the instrument answers (some
-  chambers reply `OK` to a new setpoint) with `visaQuery`, not `visaWrite`. For multi-line replies,
-  queue the `visaRead` calls right after their `visaQuery`.
+  command. After a timeout it first waits until the line has been quiet for up to 1 s (or the timeout,
+  if shorter). A late answer that arrives before the next command is sent is dropped; one that arrives
+  later can still be taken for the next reply, so set `timeout` longer than the instrument's slowest
+  answer. Send commands that the instrument answers (for example a chamber that answers a new setpoint
+  with `OK`) with `visaQuery`, not `visaWrite`. For multi-line replies, queue the `visaRead` calls right
+  after their `visaQuery`.
 - `visaClose` and `visaCloseAll` still send writes that were queued before the close, for example a
   final stop command. Queued queries are skipped.
 - The DLL never calls into CAPL from its threads. CAPL polls, for example from a timer.
@@ -201,7 +203,8 @@ caller sees a timeout.
 - Handles are slot numbers. After `visaClose`, a new `visaOpen` can get the same number, so drop old
   handles.
 - Watches run until the session closes; there is no call to remove one.
-- Late answers are only handled on serial ports and raw TCP sockets, not on GPIB or USB instruments.
+- Late answers are only handled on serial ports and raw TCP sockets (`::SOCKET`), not on GPIB, USB or
+  other LAN resources (VXI-11, HiSLIP).
 - CANape is not supported. It uses a different DLL interface.
 - This DLL is not a safety function. Keep the chamber controller's own temperature limits and
   interlocks active.
