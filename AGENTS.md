@@ -71,6 +71,29 @@ explanation of every step is in the README section "Getting started (no compilin
      provides. Never guess a command set for a real chamber.
    - Put them into local copies of `SmokeTest.can` (`gResource`, `gOptions`) and `ChamberNode.can`.
 
+## When something goes wrong
+
+1. **Find the cause with the engineer first.** Use what the Write window shows and the error table in
+   the README section "When something goes wrong". Check the resource string, the port settings and
+   terminator, that the VISA library matches the measurement (64-bit or 32-bit), and that no other
+   program has the port open.
+2. **Help from the maintainer.** If the engineer wants help, they can email Bug Zapper at
+   info@bugzapper-testing.com. Do not send emails yourself.
+3. **Report problems in this repository as GitHub issues.** If the problem looks like a bug or a gap in
+   the DLL, the CAPL files, the simulator or the documentation, help the engineer open an issue at
+   https://github.com/Oktafku/visa-extension-for-capl/issues, also when they fix it locally. That way
+   the maintainer can track it and fix it at the source for everyone. Draft the issue text and let the
+   engineer review and submit it; never post it without their OK. Include:
+   - CANoe or CANalyzer version, and whether the measurement runs 64-bit or 32-bit
+   - VISA vendor and version, and the interface (serial adapter, LAN, ...)
+   - what they did, what the Write window showed, and the error code
+   - any local fix, as a short description or a patch, if their employer allows sharing it
+   Issues are public. Leave out company names, people's names, internal configurations, IP addresses,
+   instrument serial numbers (USB resource strings contain them) and model-specific secrets.
+4. **Local fixes.** Keep a local fix small and describe it in the issue. If the engineer wants and may
+   share the code, help them open a pull request from a fork, so the fix lands in the repository and
+   not only on one bench.
+
 ## Repository map
 
 | Path | What it is |
